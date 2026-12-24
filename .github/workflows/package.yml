@@ -56,7 +56,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  partition-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git submodule update --init --depth 1 drivers/ShengUfs
+          python3 scripts/dual-root.py
+          g++ -std=c++17 drivers/ShengUfs/tests/RootLayout.cpp -lcrypto -o "$RUNNER_TEMP/root-test"
+          "$RUNNER_TEMP/root-test"
   package:
+    needs: partition-test
     runs-on: macos-26
     timeout-minutes: 360
     env:
@@ -124,6 +134,8 @@ jobs:
         with:
           path: device
           submodules: recursive
+      - name: Require dedicated unixnu partition
+        run: python3 device/scripts/dual-root.py
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
@@ -327,7 +339,7 @@ jobs:
       - name: images
         uses: actions/upload-artifact@v4
         with:
-          name: images-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}${{ inputs.ram == 'all' && '' || format('-{0}', inputs.ram) }}
+          name: dual-unixnu-images-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}${{ inputs.ram == 'all' && '' || format('-{0}', inputs.ram) }}
           retention-days: 1
           if-no-files-found: error
           path: |
