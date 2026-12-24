@@ -170,6 +170,19 @@ jobs:
           python3 UniXNU-sheng/scripts/extract-files.py --device "$PWD/UniXNU-sheng"
           cd UniXNU
           python3 unixnu defconfig sheng_macos_defconfig -D ../UniXNU-sheng --os macos-27
+      - name: Prepare and test pinned Wi-Fi inputs before building the GPU
+        timeout-minutes: 20
+        working-directory: UniXNU-sheng
+        run: |
+          set -euo pipefail
+          git submodule update --init --recursive -- drivers/Ath12kWifi
+          wifi=drivers/Ath12kWifi
+          test -f "$wifi/tools/source-lock.json"
+          python3 "$wifi/tools/fetch-sources.py"
+          python3 "$wifi/tools/fetch-sources.py" --check
+          export PATH="$(dirname "$(xcrun -f clang)"):$PATH"
+          python3 scripts/build-wifi-userspace.py "$RUNNER_TEMP/wifi-test" macos27 --page-size 16384
+          test -s "$RUNNER_TEMP/wifi-test/report.json"
       - name: Build independent runtime components
         timeout-minutes: 170
         working-directory: UniXNU
@@ -177,6 +190,7 @@ jobs:
           set -euo pipefail
           date -u
           umask 077
+          export PATH="$(dirname "$(xcrun -f clang)"):$PATH"
           PYTHONPATH=scripts python3 -u - <<'PY'
           from unixnu import cli,runtime
           import os,secrets,shutil,json,hashlib
