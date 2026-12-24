@@ -126,13 +126,32 @@ jobs:
           rustup run 1.98.0 cargo --version
           rustup component list --toolchain 1.98.0 --installed
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+        with:
+          repository: KhronosGroup/glslang
+          ref: 8a85691a0740d390761a1008b4696f57facd02c4
+          path: glslang-src
+          persist-credentials: false
+      - name: Build glslang 15.4.0 and validate SPIR-V generation
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/glslang-build"
+          cmake -G Ninja -S glslang-src -B "$build" -DCMAKE_BUILD_TYPE=Release -DENABLE_OPT=OFF -DBUILD_EXTERNAL=OFF -DENABLE_GLSLANG_BINARIES=ON -DENABLE_SPVREMAPPER=OFF -DGLSLANG_TESTS=OFF -DCMAKE_C_COMPILER="$(xcrun -f clang)" -DCMAKE_CXX_COMPILER="$(xcrun -f clang++)"
+          cmake --build "$build" --target glslang-standalone --parallel 4
+          export PATH="$build/StandAlone:$PATH"
+          echo "$build/StandAlone" >> "$GITHUB_PATH"
+          glslangValidator --version
+          printf '%s\n' '#version 450' 'void main(){gl_Position=vec4(1.0);}' > "$build/test.vert"
+          glslangValidator -V "$build/test.vert" -o "$build/test.spv"
+          test -s "$build/test.spv"
       - name: Verify host tools
         timeout-minutes: 5
         run: |
           set -euo pipefail
           date -u
           export PATH="$HOME/.cargo/bin:$PATH"
-          for tool in ipsw llvm-objcopy llvm-nm cmake ninja bison cargo rustc rustup codesign plutil; do
+          for tool in glslangValidator ipsw llvm-objcopy llvm-nm cmake ninja bison cargo rustc rustup codesign plutil; do
             printf '%-20s %s\n' "$tool" "$(command -v "$tool")"
           done
           test -x "$OPENSSL_BIN/openssl"
