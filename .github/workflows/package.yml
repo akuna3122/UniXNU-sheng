@@ -5,12 +5,14 @@ permissions:
 jobs:
   runtime:
     runs-on: macos-26-intel
-    timeout-minutes: 135
+    timeout-minutes: 240
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
       UNIXNU_DATA_GIB: "96"
       UNIXNU_IPSW_JOBS: "16"
       SHENG_RAM_GB: "12"
+      UNIXNU_RUST_TOOLCHAIN: "1.98.0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,30 +38,121 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Host tools
+      - name: Runner and Xcode inventory
+        timeout-minutes: 5
         run: |
-          set -eu
+          set -euo pipefail
+          date -u
+          uname -a
+          sw_vers
           df -h .
           test "$(uname -m)" = x86_64
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
-          echo "NATIVE_METAL_DIR=$PWD/NativeMetal" >> "$GITHUB_ENV"
-          echo "UNIXNU_NATIVEMETAL_DIR=$PWD/NativeMetal" >> "$GITHUB_ENV"
-          brew install blacktop/tap/ipsw
-          test -x "$(brew --prefix openssl@3)/bin/openssl" || brew install openssl@3
-          test -x /usr/local/opt/llvm/bin/llvm-objcopy || brew install llvm
-          rustup toolchain install stable --profile minimal --component rust-src
-          rustup default stable
-      - name: Pinned board and firmware
+          for tool in git make cmake ninja clang xcrun codesign plutil curl; do
+            printf '%-12s %s\n' "$tool" "$(command -v "$tool" || true)"
+          done
+          {
+            echo "NATIVE_METAL_DIR=$PWD/NativeMetal"
+            echo "UNIXNU_NATIVEMETAL_DIR=$PWD/NativeMetal"
+          } >> "$GITHUB_ENV"
+      - name: Install pinned ipsw binary
+        timeout-minutes: 15
         run: |
-          set -eu
+          set -euo pipefail
+          date -u
+          archive="$RUNNER_TEMP/ipsw_3.1.763_macOS_x86_64.tar.gz"
+          install_root="$RUNNER_TEMP/ipsw-3.1.763"
+          url="https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz"
+          curl --fail --location --retry 5 --retry-delay 3 --connect-timeout 20 --output "$archive" "$url"
+          echo "2d5f28e30846598c8ef9b1a222e3403b98da8b3154f274d4f39a0a18fbec3dae  $archive" | shasum -a 256 -c -
+          mkdir -p "$install_root"
+          tar -xzf "$archive" -C "$install_root"
+          ipsw_path="$(find "$install_root" -type f -name ipsw -print -quit)"
+          test -n "$ipsw_path"
+          chmod +x "$ipsw_path"
+          "$ipsw_path" version
+          dirname "$ipsw_path" >> "$GITHUB_PATH"
+      - name: Install OpenSSL and LLVM
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          date -u
+          for formula in openssl@3 llvm; do
+            if brew list --versions "$formula" >/dev/null 2>&1; then
+              echo "$formula already installed: $(brew list --versions "$formula")"
+            else
+              echo "Installing $formula at $(date -u +%FT%TZ)"
+              brew install "$formula"
+            fi
+          done
+          openssl_prefix="$(brew --prefix openssl@3)"
+          llvm_prefix="$(brew --prefix llvm)"
+          echo "OPENSSL_BIN=$openssl_prefix/bin" >> "$GITHUB_ENV"
+          echo "$llvm_prefix/bin" >> "$GITHUB_PATH"
+          "$openssl_prefix/bin/openssl" version
+          "$llvm_prefix/bin/llvm-objcopy" --version | head -1
+      - name: Install Mesa build tools
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          date -u
+          for formula in cmake ninja bison glslang; do
+            if brew list --versions "$formula" >/dev/null 2>&1; then
+              echo "$formula already installed: $(brew list --versions "$formula")"
+            else
+              echo "Installing $formula at $(date -u +%FT%TZ)"
+              brew install "$formula"
+            fi
+            echo "$(brew --prefix "$formula")/bin" >> "$GITHUB_PATH"
+          done
+          "$(brew --prefix bison)/bin/bison" --version | head -1
+          "$(brew --prefix glslang)/bin/glslangValidator" --version
+      - name: Install Rust 1.98.0 and rust-src
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          date -u
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            brew install rustup
+          fi
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          rustup component add rust-src --toolchain 1.98.0
+          rustup default 1.98.0
+          rustup run 1.98.0 rustc --version
+          rustup run 1.98.0 cargo --version
+          rustup component list --toolchain 1.98.0 --installed
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Verify host tools
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          date -u
+          for tool in ipsw openssl llvm-objcopy cmake ninja bison glslangValidator cargo rustc rustup codesign plutil; do
+            printf '%-20s %s\n' "$tool" "$(command -v "$tool")"
+          done
+          ipsw version
+          "$OPENSSL_BIN/openssl" version
+          rustc --version
+          cargo --version
+          bison --version | head -1
+          ninja --version
+          cmake --version | head -1
+      - name: Pinned board and firmware
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          date -u
           python3 UniXNU-sheng/scripts/extract-files.py --device "$PWD/UniXNU-sheng"
           cd UniXNU
           python3 unixnu defconfig sheng_macos_defconfig -D ../UniXNU-sheng --os macos-27
       - name: Build independent runtime components
+        timeout-minutes: 170
         working-directory: UniXNU
         run: |
-          set -eu
+          set -euo pipefail
+          date -u
           umask 077
           PYTHONPATH=scripts python3 -u - <<'PY'
           from unixnu import cli,runtime
@@ -81,8 +174,10 @@ jobs:
               shutil.copyfile(p,export/name)
           PY
       - name: Encrypt only addon and matching bundle
+        timeout-minutes: 10
         run: |
-          set -eu
+          set -euo pipefail
+          date -u
           cd export
           shasum -a 256 addon.bin owner-trust.bundle > SHA256SUMS
           tar -cf runtime.tar addon.bin owner-trust.bundle SHA256SUMS
