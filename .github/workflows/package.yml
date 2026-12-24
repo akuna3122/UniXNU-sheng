@@ -1,11 +1,16 @@
-name: sheng-private-seed
+name: sheng-runtime
 on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  seed:
+  runtime:
     runs-on: macos-26-intel
-    timeout-minutes: 70
+    timeout-minutes: 135
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      UNIXNU_DATA_GIB: "96"
+      UNIXNU_IPSW_JOBS: "16"
+      SHENG_RAM_GB: "12"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -14,52 +19,78 @@ jobs:
         with:
           repository: UniXNU/UniXNU
           ref: 6a8a3639b16b2bae452034e3701b03d8d9a4b111
-          path: core
+          path: UniXNU
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          repository: UniXNU/DarwinBoot
-          ref: 28bf7aead2e1aa5db8433c58db5d3c9bad8bc71d
-          path: boot
+          repository: UniXNU/UniXNU-sheng
+          ref: 57c106525f340cb869d4f6f98501bc7a1fcbc054
+          path: UniXNU-sheng
           persist-credentials: false
-      - name: Check actual storage and tools
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: 60018118a0ca668852f2dfb896ca17b0f2a80468
+          path: NativeMetal
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Host tools
         run: |
           set -eu
           df -h .
           test "$(uname -m)" = x86_64
-          test -f recipient.pem
-          python3 -c 'import shutil; assert shutil.disk_usage(".").free > 29*1024**3, "Insufficient space for verified extraction"'
-          brew install blacktop/tap/ipsw openssl@3
-          mkdir -p core/drivers/DarwinBoot/Test
-          cp boot/Test/packed_ramdisk.py core/drivers/DarwinBoot/Test/
-      - name: Verify OS component and prepare first-install Data
-        working-directory: core
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          echo "NATIVE_METAL_DIR=$PWD/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$PWD/NativeMetal" >> "$GITHUB_ENV"
+          brew install blacktop/tap/ipsw
+          test -x "$(brew --prefix openssl@3)/bin/openssl" || brew install openssl@3
+          test -x /usr/local/opt/llvm/bin/llvm-objcopy || brew install llvm
+          rustup toolchain install stable --profile minimal --component rust-src
+          rustup default stable
+      - name: Pinned board and firmware
+        run: |
+          set -eu
+          python3 UniXNU-sheng/scripts/extract-files.py --device "$PWD/UniXNU-sheng"
+          cd UniXNU
+          python3 unixnu defconfig sheng_macos_defconfig -D ../UniXNU-sheng --os macos-27
+      - name: Build independent runtime components
+        working-directory: UniXNU
         run: |
           set -eu
           umask 077
-          PYTHONPATH=scripts python3 - <<'PY'
-          import json, pathlib, zipfile, shutil
-          from unixnu.ipsw import RangeFile, decrypt_aea, sha256_file
-          url='https://updates.cdn-apple.com/2026FallSeed/53df7654-4865-4259-8dae-30177b76f104/UniversalMac_27.3_26C5035r_Restore.ipsw'
-          p=pathlib.Path('141-22233-021.dmg.aea')
-          with RangeFile(url) as r, zipfile.ZipFile(r) as z, z.open(p.name) as src, p.open('xb') as dst:
-              with r.prefetch(r.tell(),z.getinfo(p.name).compress_size,8):
-                  shutil.copyfileobj(src,dst,4194304)
-          digest=sha256_file(p)
-          if digest!='b7dbb5c6c3ee18ba43fcccb2e865aee008e4388f634bcfbd611b93bf9907d434': raise ValueError('OS archive digest')
-          pathlib.Path(p.name+'.json').write_text(json.dumps(dict(member=p.name,sha256=digest)))
-          dmg=decrypt_aea(p)
-          if sha256_file(dmg)!='40d8282eb8650da9b4d7437a981764c48d47ee4bdc5b8b362248f25ecbce0e70': raise ValueError('OS image digest')
-          p.unlink()
+          PYTHONPATH=scripts python3 -u - <<'PY'
+          from unixnu import cli,runtime
+          import os,secrets,shutil,json,hashlib
+          from pathlib import Path
+          os.environ['UNIXNU_LAB_PASSWORD']=secrets.token_hex(24)
+          args=cli.parser().parse_args(['build','runtime','--init-data','--os','macos-27','-D','../UniXNU-sheng'])
+          ctx=cli.Context(args)
+          cli.prepare(ctx,['runtime'])
+          runtime.prepare(ctx,kernel_build=True)
+          out=ctx.work/'runtime'
+          data=json.loads((out/'inputs.json').read_text())['inputs']
+          export=Path('../export')
+          export.mkdir()
+          for k,name in [('gpu_addon','addon.bin'),('trust_cache','owner-trust.bundle')]:
+              p=Path(data[k]['path'])
+              if not p.resolve().is_relative_to(out.resolve()) or p.suffix=='.dbr': raise ValueError(k)
+              if hashlib.sha256(p.read_bytes()).hexdigest()!=data[k]['sha256']: raise ValueError(k)
+              shutil.copyfile(p,export/name)
           PY
-          python3 -c 'import json,secrets; print(json.dumps(dict(name="unixnu",password=secrets.token_hex(16))))' > account.json
-          sudo python3 scripts/make-macos-data-seed.py "$PWD/141-22233-021.dmg" "$PWD/data.dbr" --gib 96 --skip-setup --user-stdin < account.json
-          shasum -a 256 data.dbr > SHA256SUMS
-          tar -cf seed.tar account.json data.dbr SHA256SUMS
-          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -binary -aes-256-gcm -in seed.tar -outform DER -out ../seed.cms ../recipient.pem
+      - name: Encrypt only addon and matching bundle
+        run: |
+          set -eu
+          cd export
+          shasum -a 256 addon.bin owner-trust.bundle > SHA256SUMS
+          tar -cf runtime.tar addon.bin owner-trust.bundle SHA256SUMS
+          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -binary -aes-256-gcm -in runtime.tar -outform DER -out ../runtime.cms ../recipient.pem
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-encrypted
-          path: seed.cms
+          name: sheng-runtime-encrypted
+          path: runtime.cms
           if-no-files-found: error
           retention-days: 1
+
