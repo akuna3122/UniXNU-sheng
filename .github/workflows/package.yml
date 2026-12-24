@@ -73,50 +73,52 @@ jobs:
           chmod +x "$ipsw_path"
           "$ipsw_path" version
           dirname "$ipsw_path" >> "$GITHUB_PATH"
-      - name: Install OpenSSL and LLVM
-        timeout-minutes: 30
+      - name: Use preinstalled OpenSSL and LLVM 20
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           date -u
-          for formula in openssl@3 llvm; do
-            if brew list --versions "$formula" >/dev/null 2>&1; then
-              echo "$formula already installed: $(brew list --versions "$formula")"
-            else
-              echo "Installing $formula at $(date -u +%FT%TZ)"
-              brew install "$formula"
-            fi
-          done
           openssl_prefix="$(brew --prefix openssl@3)"
-          llvm_prefix="$(brew --prefix llvm)"
+          llvm_prefix="$(brew --prefix llvm@20)"
+          test -x "$openssl_prefix/bin/openssl"
+          test -x "$llvm_prefix/bin/llvm-objcopy"
+          test -x "$llvm_prefix/bin/llvm-nm"
           echo "OPENSSL_BIN=$openssl_prefix/bin" >> "$GITHUB_ENV"
           echo "$llvm_prefix/bin" >> "$GITHUB_PATH"
           "$openssl_prefix/bin/openssl" version
           "$llvm_prefix/bin/llvm-objcopy" --version | head -1
-      - name: Install Mesa build tools
-        timeout-minutes: 20
+      - name: Build pinned Bison 3.8.2
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           date -u
-          for formula in cmake ninja bison glslang; do
-            if brew list --versions "$formula" >/dev/null 2>&1; then
-              echo "$formula already installed: $(brew list --versions "$formula")"
-            else
-              echo "Installing $formula at $(date -u +%FT%TZ)"
-              brew install "$formula"
-            fi
-            echo "$(brew --prefix "$formula")/bin" >> "$GITHUB_PATH"
-          done
-          "$(brew --prefix bison)/bin/bison" --version | head -1
-          "$(brew --prefix glslang)/bin/glslangValidator" --version
+          archive="$RUNNER_TEMP/bison-3.8.2.tar.xz"
+          source="$RUNNER_TEMP/bison-3.8.2"
+          build="$RUNNER_TEMP/bison-3.8.2-build"
+          prefix="$RUNNER_TEMP/bison-3.8.2-prefix"
+          curl --fail --location --retry 5 --retry-delay 3 --connect-timeout 20 \
+            --output "$archive" https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz
+          echo "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2  $archive" | shasum -a 256 -c -
+          test "$(stat -f%z "$archive")" = "2817324"
+          rm -rf "$source" "$build" "$prefix"
+          mkdir -p "$build"
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          cd "$build"
+          "$source/configure" --prefix="$prefix" --disable-nls
+          make -j4
+          make install
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+          export PATH="$prefix/bin:$PATH"
+          test "$(bison --version | head -1)" = "bison (GNU Bison) 3.8.2"
       - name: Install Rust 1.98.0 and rust-src
         timeout-minutes: 20
         run: |
           set -euo pipefail
           date -u
           export PATH="$HOME/.cargo/bin:$PATH"
-          if ! command -v rustup >/dev/null 2>&1; then
-            brew install rustup
-          fi
+          command -v rustup >/dev/null
+          command -v cargo >/dev/null
+          command -v rustc >/dev/null
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
           rustup component add rust-src --toolchain 1.98.0
           rustup default 1.98.0
@@ -129,9 +131,11 @@ jobs:
         run: |
           set -euo pipefail
           date -u
-          for tool in ipsw openssl llvm-objcopy cmake ninja bison glslangValidator cargo rustc rustup codesign plutil; do
+          export PATH="$HOME/.cargo/bin:$PATH"
+          for tool in ipsw llvm-objcopy llvm-nm cmake ninja bison cargo rustc rustup codesign plutil; do
             printf '%-20s %s\n' "$tool" "$(command -v "$tool")"
           done
+          test -x "$OPENSSL_BIN/openssl"
           ipsw version
           "$OPENSSL_BIN/openssl" version
           rustc --version
