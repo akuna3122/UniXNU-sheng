@@ -180,7 +180,14 @@ jobs:
           test -f "$wifi/tools/source-lock.json"
           python3 "$wifi/tools/fetch-sources.py"
           python3 "$wifi/tools/fetch-sources.py" --check
-          export PATH="$(dirname "$(xcrun -f clang)"):$PATH"
+          mkdir -p "$RUNNER_TEMP/apple-compiler"
+          for tool in clang clang++; do
+            ln -sf "$(xcrun -f "$tool")" "$RUNNER_TEMP/apple-compiler/$tool"
+          done
+          export PATH="$RUNNER_TEMP/apple-compiler:$PATH"
+          test "$(bison --version | head -1)" = "bison (GNU Bison) 3.8.2"
+          glslangValidator --version
+          clang --version
           python3 scripts/build-wifi-userspace.py "$RUNNER_TEMP/wifi-test" macos27 --page-size 16384
           test -s "$RUNNER_TEMP/wifi-test/report.json"
       - name: Build independent runtime components
@@ -190,7 +197,14 @@ jobs:
           set -euo pipefail
           date -u
           umask 077
-          export PATH="$(dirname "$(xcrun -f clang)"):$PATH"
+          mkdir -p "$RUNNER_TEMP/apple-compiler"
+          for tool in clang clang++; do
+            ln -sf "$(xcrun -f "$tool")" "$RUNNER_TEMP/apple-compiler/$tool"
+          done
+          export PATH="$RUNNER_TEMP/apple-compiler:$PATH"
+          test "$(bison --version | head -1)" = "bison (GNU Bison) 3.8.2"
+          glslangValidator --version
+          clang --version
           PYTHONPATH=scripts python3 -u - <<'PY'
           from unixnu import cli,runtime
           import os,secrets,shutil,json,hashlib
